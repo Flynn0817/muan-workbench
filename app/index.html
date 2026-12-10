@@ -159,6 +159,19 @@
   .xp-bar{height:7px;background:var(--surface-2);border-radius:6px;overflow:hidden;}
   .xp-bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-soft));border-radius:6px;transition:width .4s;}
   .top-actions{margin-left:auto; display:flex; gap:8px;}
+  /* 桌面组件快捷按钮：组件开着时点亮成主色，一眼看出"桌面上有东西" */
+  .wgt-btn.on{background:var(--accent);color:#fff;border-color:var(--accent);}
+  /* 侧栏底部入口 */
+  .side-wgt{
+    display:flex;align-items:center;gap:7px;margin:0 2px 6px;padding:7px 9px;
+    border-radius:var(--radius-sm);border:1px solid rgba(255,255,255,.16);
+    background:rgba(255,255,255,.06);color:rgba(232,240,228,.86);
+    font-size:12px;cursor:pointer;transition:background .15s;
+  }
+  .side-wgt:hover{background:rgba(255,255,255,.14);}
+  .side-wgt.on{background:var(--accent);color:#fff;border-color:transparent;}
+  .side-wgt .wdot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.55;flex:none;}
+  .side-wgt.on .wdot{opacity:1;box-shadow:0 0 0 3px rgba(255,255,255,.22);}
   .icon-btn{width:36px;height:36px;border:none;border-radius:10px;background:var(--surface-2);color:var(--ink);cursor:pointer;display:grid;place-items:center;}
   .icon-btn:hover{background:var(--line);}
   .detail{padding:14px; max-width:1100px; width:100%; margin:0 auto;}
@@ -1627,6 +1640,7 @@ button.btn.sm svg{width:14px;height:14px;flex:none}
     <div class="brand"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23f5f1e8'/%3E%3Crect x='110' y='300' width='292' height='30' rx='15' fill='%232f4f3e'/%3E%3Crect x='140' y='330' width='22' height='98' rx='11' fill='%232f4f3e'/%3E%3Crect x='350' y='330' width='22' height='98' rx='11' fill='%232f4f3e'/%3E%3Crect x='246' y='205' width='14' height='98' rx='7' fill='%232f4f3e'/%3E%3Cellipse cx='220' cy='238' rx='36' ry='19' fill='%236b8f71' transform='rotate(-34 220 238)'/%3E%3Cellipse cx='286' cy='238' rx='36' ry='19' fill='%236b8f71' transform='rotate(34 286 238)'/%3E%3Ccircle cx='253' cy='204' r='13' fill='%236b8f71'/%3E%3Ccircle cx='382' cy='166' r='30' fill='%23c9a227'/%3E%3C/svg%3E" alt="木案"/><b>木案</b><button class="side-toggle" data-action="toggle-side" title="折叠 / 展开侧栏" aria-label="折叠侧栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6M20 6l-6 6 6 6"/></svg></button></div>
     <div class="profile-card" id="profileCard"></div>
     <div id="nav"></div>
+    <div class="side-wgt" data-action="widget-toggle-quick" id="sideWgt"><span class="wdot"></span><span id="sideWgtTx">开启桌面组件</span></div>
     <div class="side-foot">木案 v1.0 · 单文件工作台<br/>数据存本地 · 可导出备份</div>
   </aside>
   <main class="main">
@@ -1647,6 +1661,7 @@ button.btn.sm svg{width:14px;height:14px;flex:none}
       </div>
       <div class="top-actions">
         <button class="icon-btn" id="checkinBtn" title="今日签到">🔥</button>
+        <button class="icon-btn wgt-btn" data-action="widget-toggle-quick" id="wgtQuickBtn" title="桌面组件：开关 / 选择模块">◱</button>
         <button class="icon-btn" data-action="toggle-theme" title="切换深浅">🌓</button>
         <button class="icon-btn" data-action="nav" data-view="me" title="我的 · 设置">⚙</button>
       </div>
@@ -3186,6 +3201,39 @@ function renderTop(){
 }
 function autoGrow(el){ if(!el||el.tagName!=='TEXTAREA')return; el.style.height='auto'; const s=el.scrollHeight; const maxH=2400; if(s>maxH){ el.style.height=maxH+'px'; el.style.overflowY='auto'; } else { el.style.height=(s+2)+'px'; el.style.overflowY='hidden'; } }
 function refreshAutoGrow(root){ (root||document).querySelectorAll('textarea').forEach(autoGrow); }
+/* 主题（深浅 / 主题色）变化时通知桌面组件跟着变 */
+let _lastThemeSig='';
+function themeChanged(){
+  // 只在主题相关的值**真的变了**时才通知组件。
+  // applyTheme 每次渲染都会调，不加这道守卫会变成高频消息（而且会绕成循环）。
+  const st=(state&&state.settings)||{};
+  const sig=(st.dark?'d':'l')+'|'+(st.color||'')+'|'+(st.density||'');
+  if(sig===_lastThemeSig) return;
+  _lastThemeSig=sig;
+  try{ if(window.muanAPI) window.muanAPI.stateChanged(); }catch(e){}
+}
+
+/* ============ 与桌面组件的跨窗口通信 ============
+ * preload 把主进程消息转成 DOM 事件，这里只监听 DOM，不碰 ipcRenderer。
+ *  - muan-reload       另一个窗口写了数据 → 重新拉本机库再渲染
+ *  - muan-widget-state 组件开关状态变了（可能是 Ctrl+Alt+W 触发的）→ 刷新入口按钮
+ *  - muan-goto         组件点某处要求主窗口跳到某个视图
+ */
+async function reloadFromServer(){
+  if(!USE_API) return;
+  try{
+    const remote=await apiLoad();
+    if(!remote) return;
+    state=migrate(mergeDeep(DEFAULT_STATE(),remote));
+    applyTheme();renderAll();renderTop();
+  }catch(e){}
+}
+document.addEventListener('muan-reload',()=>{reloadFromServer();});
+document.addEventListener('muan-widget-state',()=>{try{widgetSync();}catch(e){}});
+document.addEventListener('muan-goto',e=>{
+  const v=e&&e.detail;
+  if(v&&VIEWS[v]){try{navigate(v);}catch(err){}}
+});
 function renderView(){try{$('#detail').innerHTML=VIEWS[current].render();refreshAutoGrow($('#detail'));if(current==='overview'){startHeroTicker();setupOvFades();}if(current==='settings'||current==='me')storeRefresh();}catch(e){console.error('renderView error:',e);$('#detail').innerHTML='<div class="card"><h3>⚠️ 该页面渲染出错</h3><div class="muted">原因：'+(esc(e&&e.message||String(e)))+'。数据已尝试自动修复，请刷新页面重试；若仍异常可在「设置 → 清空演示数据」重置。</div></div>';}if(current==='review')renderDoneList();if(current==='ai'){aiRender();aiRenderSessions();aiRenderAtt();aiCheckStatus();}}
 function renderAll(){renderNav();renderProfileCard();renderTop();renderView();}
 
@@ -5099,13 +5147,13 @@ function litGraphBuild() {
   litGraphState.ckeys = ckeys.slice(0, 6).map(function (k0) {
     return { key: k0, color: cmap[k0], count: cntOf(k0) };
   });
-  litGraphState.showLabels = all.length <= 14;   /* 篇数少就常显标签，多了只显示相关节点 */
+  /* 标签恒定显示标题；重叠时按优先级让位，见 litGraphTitleLabels() */
   const nodes = all.map(function (p, i) {
     const k0 = litGraphClusterKey(p);
     return { id: p.id, no: litNo(p.id), title: p.title || '(无标题)',
       author: p.author || '', year: p.year || '', venue: p.venue || '',
       status: p.status || '待读', tag: k0,
-      ck: k0, color: cmap[k0] || '#9aa0a6', short: litGraphShortLabel(p),
+      ck: k0, color: cmap[k0] || '#9aa0a6',
       deg: deg[i], r: litGraphScale(all.length).rBase + Math.min(litGraphScale(all.length).rMax, deg[i] * litGraphScale(all.length).degK),
       x: 0, y: 0, vx: 0, vy: 0 };
   });
@@ -5305,18 +5353,66 @@ function litGraphAlpha(hex, a) {
   if (h.length !== 6) return 'rgba(45,90,61,' + a + ')';
   return 'rgba(' + parseInt(h.slice(0, 2), 16) + ',' + parseInt(h.slice(2, 4), 16) + ',' + parseInt(h.slice(4, 6), 16) + ',' + a + ')';
 }
-/* 节点下方的短标签：首作者（英文取姓）+ 年份，比标题短且不跟颜色含义重复 */
-function litGraphShortLabel(p) {
-  const raw = String(p.author || '').split(/[,，、;；\/]+/)[0].trim();
-  const y = String(p.year || '').slice(0, 4);
-  let nm = '';
-  if (raw) {
-    if (/[\u4e00-\u9fa5]/.test(raw)) nm = raw.slice(0, 4);
-    else { const parts = raw.split(/\s+/); nm = parts[parts.length - 1]; }
+/* 按像素宽度截断标题：中英混排宽度差很多，按字数截会忽长忽短 */
+function litGraphClip(ctx, txt, maxW) {
+  const s = String(txt || '').trim();
+  if (!s) return '—';
+  if (ctx.measureText(s).width <= maxW) return s;
+  let lo = 1, hi = s.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(s.slice(0, mid) + '…').width <= maxW) lo = mid; else hi = mid - 1;
   }
-  if (nm && y) return nm + ' ' + y;
-  if (nm) return nm;
-  return String(p.title || '').slice(0, 8) || '—';
+  return s.slice(0, Math.max(1, lo)) + '…';
+}
+/* 标题标签：按优先级占位，重叠就自动让位（画不下宁可不画，不能糊成一团）。
+   优先级：悬停 > 选中 > 聚焦时的关联邻居 > 其余；同档按关联数多的排前。
+   悬停/选中的那一篇放宽到近一行完整标题。 */
+function litGraphTitleLabels(ctx, T, labs, W) {
+  if (!labs.length) return;
+  /* 标签宽度按篇数分三档：稀疏时放宽（手机 329px 也放得下十几个字），
+     密图收紧，否则一条标题能横穿半个画布、挤掉别人。 */
+  const dense = labs.length > 26, mid = !dense && labs.length > 10;
+  const baseW = Math.round(Math.max(84, Math.min(W * (dense ? 0.27 : (mid ? 0.34 : 0.42)), dense ? 168 : (mid ? 190 : 210))));
+  const fs0 = dense ? 9.5 : 10;
+  labs.sort(function (a, b) { return b.pri - a.pri; });
+  const lh = Math.round(fs0 + 5);
+  const placed = [];
+  const overlap = function (r) {
+    for (let k = 0; k < placed.length; k++) {
+      const q = placed[k];
+      if (r.x < q.x + q.w + 6 && r.x + r.w + 6 > q.x && r.y < q.y + q.h + 4 && r.y + r.h + 4 > q.y) return true;
+    }
+    return false;
+  };
+  labs.forEach(function (L) {
+    const p = L.p;
+    const wide = L.hot || L.sel;
+    const capW = wide ? Math.round(Math.min(W * 0.78, 340)) : baseW;
+    const key = fs0 + '|' + capW;
+    ctx.font = '600 ' + fs0 + 'px system-ui,sans-serif';
+    if (!p._lab || p._labK !== key) { p._lab = litGraphClip(ctx, p.title || '(无标题)', capW); p._labK = key; }
+    const lw = ctx.measureText(p._lab).width + 12;
+    let lx = p.x - lw / 2;
+    lx = Math.max(4, Math.min(W - lw - 4, lx));   /* 贴边的标签往里收，别被裁掉 */
+    const ly = p.y + L.R + 4;
+    const rect = { x: lx, y: ly, w: lw, h: lh };
+    if (!wide && overlap(rect)) return;
+    placed.push(rect);
+    /* 底色压一层主题卡片色：密图里标签下面全是连线，纯半透明会被穿透得看不清 */
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(lx, ly, lw, lh, 6); else ctx.rect(lx, ly, lw, lh);
+    ctx.globalAlpha = wide ? 0.97 : 0.9;
+    ctx.fillStyle = T.surface;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = litGraphAlpha(L.col, wide ? 0.75 : 0.42);
+    ctx.lineWidth = wide ? 1.4 : 1;
+    ctx.stroke();
+    ctx.fillStyle = T.ink;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(p._lab, lx + lw / 2, ly + lh / 2 + 0.5);
+  });
 }
 function litGraphClusterKey(p) { return (litTags(p, 'theoryTags')[0] || litTags(p, 'tags')[0] || ''); }
 
@@ -5389,7 +5485,8 @@ function litGraphDraw() {
     ctx.stroke(); ctx.globalAlpha = 1; ctx.setLineDash([]);
   });
 
-  /* 节点：聚类色 + 光晕 + 常显标签 */
+  /* 节点：聚类色 + 光晕；标题标签统一在这一轮之后画，方便按优先级让位 */
+  const labs = [];
   n.forEach(function (p, i) {
     const on = !dim(i);
     const isHot = i === st.hot, isSel = i === selIdx;
@@ -5414,22 +5511,11 @@ function litGraphDraw() {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(String(p.no), p.x, p.y + 0.5);
 
-    const showLab = st.showLabels || isSel || isHot || (focus >= 0 && near[i]);
-    if (showLab && on) {
-      const lab = p.short || '';
-      ctx.font = '600 10px system-ui,sans-serif';
-      const tw = ctx.measureText(lab).width;
-      const lh = 15, lw = tw + 12;
-      const lx = p.x - lw / 2, ly = p.y + R + 5;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(lx, ly, lw, lh, 7); else ctx.rect(lx, ly, lw, lh);
-      ctx.fillStyle = litGraphAlpha(col, isSel ? 0.28 : 0.15);
-      ctx.fill();
-      ctx.fillStyle = T.ink;
-      ctx.fillText(lab, p.x, ly + lh / 2 + 0.5);
-    }
+    if (on) labs.push({ p: p, col: col, R: R, sel: isSel, hot: isHot,
+      pri: (isHot ? 6 : (isSel ? 5 : ((focus >= 0 && (i === focus || near[i])) ? 4 : 1))) * 1000 + p.deg });
     ctx.globalAlpha = 1;
   });
+  litGraphTitleLabels(ctx, T, labs, W);
 
   /* 悬停连线的原因提示 */
   if (st.hotLink >= 0) {
@@ -5688,11 +5774,12 @@ function renderLitGraph(all) {
     + '<span><i style="height:2px"></i>实线 = 明确关联（2 项）</span>'
     + '<span><i style="width:26px;height:4px"></i>粗线 = 强关联（3 项以上）</span></div>'
     + '<div class="gph-legend"><span>圆越大 = 关联越多</span><span>圆内数字 = 文献序号</span>'
-    + '<span>鼠标停在线上看依据</span></div>'
+    + '<span>标签 = 文献标题</span><span>鼠标停在线上看依据</span></div>'
     + '<div class="gph-tip">节点是文献，圆内数字是库内固定序号。连线只有四类可核对的依据：'
     + '<b>同理论</b>（共享理论视角标签）、<b>同主题</b>（共享分类标签，或正文重合 ≥12%）、<b>同作者</b>、<b>同一来源</b>；'
     + '依据越多关系越明确，一项都没有就不画线（留作散点）。'
     + '<b>鼠标停在线上</b>看依据；<b>点一下</b>节点高亮它的关联；<b>双击</b>回列表打开这一篇。'
+    + '<b>标题挤在一起</b>时先让位给关联多的节点——悬停或点选任一篇，都会展开它的完整标题。'
     + '年份相近与标题相近只作微调，不单独构成关联。<b>判定准则 ›</b>有完整规则。</div>'
     + (litGraphState.links.length > 120
       ? ('<div class="gph-dense">当前 ' + litGraphState.links.length + ' 条连线，密图里线条会互相遮挡——'
@@ -7002,6 +7089,48 @@ function renderStoreBody(){
   }
   box.innerHTML=h;
 }
+/* ===== 桌面组件状态（需 Electron 主进程暴露 muanAPI）===== */
+let wgtState=null;
+function widgetAvailable(){return !!(window.muanAPI&&window.muanAPI.toggleWidget);}
+async function widgetSync(){
+  /* 注意：这个函数要在**任何**页面状态下都能跑（init 时、快捷键切换后、组件窗口里改完），
+   * 所以不能因为「设置弹窗没开」就早退 —— 顶栏和侧栏那两个快捷入口在弹窗外，
+   * 早退会导致它们的状态永远不更新（踩过：按钮一直显示"开启桌面组件"）。 */
+  const b=$('#wgtBtn');        // 只存在于「我的 → 桌面组件」弹窗里，可能为 null
+  const p=$('#wgtPass');
+  const qb=$('#wgtQuickBtn');
+  const sw=$('#sideWgt'), swt=$('#sideWgtTx');
+
+  if(!widgetAvailable()){
+    // 浏览器里没有第二个桌面窗口：入口保留但明确告知，别让用户点了没反应
+    if(b){ b.textContent='仅桌面应用可用'; b.disabled=true; }
+    if(p){ p.textContent='仅桌面应用可用'; p.disabled=true; }
+    if(qb){ qb.className='icon-btn wgt-btn'; qb.title='桌面组件需要从「木案」桌面应用启动（浏览器里没有桌面窗口）'; }
+    if(sw){ sw.className='side-wgt'; if(swt) swt.textContent='桌面组件（需桌面应用）'; }
+    return;
+  }
+  try{ wgtState=await window.muanAPI.getWidgetState(); }catch(e){ wgtState={enabled:false,passThrough:false}; }
+  if(b){
+    b.textContent = wgtState&&wgtState.enabled ? '关闭组件' : '开启组件';
+    b.className = (wgtState&&wgtState.enabled) ? 'btn sm' : 'btn ghost sm';
+    b.disabled = false;
+  }
+  if(p){
+    const on=!!(wgtState&&wgtState.passThrough);
+    p.textContent = on ? '穿透：开' : '穿透：关';
+    p.className = on ? 'btn sm' : 'btn ghost sm';
+  }
+  // 顶栏与侧栏的快捷入口：开着时点亮（每处都已给出显示文案）
+  const isOn=!!(wgtState&&wgtState.enabled);
+  if(qb){
+    qb.className='icon-btn wgt-btn'+(isOn?' on':'');
+    qb.title=isOn?'桌面组件已开启 · 点击打开设置':'开启桌面组件';
+  }
+  if(sw){
+    sw.className='side-wgt'+(isOn?' on':'');
+    if(swt) swt.textContent = isOn?'桌面组件 · 已开启':'开启桌面组件';
+  }
+}
 async function storeCleanReq(targets,keep){
   try{
     const r=await fetch('/api/store',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targets:targets,keep:keep})});
@@ -7018,7 +7147,8 @@ function renderSettings(){
     ['so-bg','image','背景','主题氛围 · 纯色 · 自定义图片'],
     ['so-notify','bell','提醒','桌面通知 · 提前量 · 久坐提醒'],
     ['so-data','coin','数据与同步','云端账号 · 自动同步 · 备份恢复'],
-    ['so-store','trash','存储与清理','缓存 · 旧备份 · 无引用附件']
+    ['so-store','trash','存储与清理','缓存 · 旧备份 · 无引用附件'],
+    ['so-widget','monitor','桌面组件','常驻桌面 · 待办 · 热点 · AI · 小报']
   ];
   return `<div class="card" style="padding:4px 16px">`+rows.map(r=>`<div class="set-row" data-action="${r[0]}"><span class="set-ic">${ico(r[1])}</span><span class="set-bd"><b>${r[2]}</b><i>${r[3]}</i></span><span class="set-go">›</span></div>`).join('')+`</div>
   <div class="muted" style="font-size:11px;margin-top:14px;text-align:center">木案 v1.1.0-m · 0906</div>`;
@@ -7092,6 +7222,37 @@ function settingsDataHtml(){
     <div class="muted" style="margin-bottom:6px">从今日正式开始：清零「经验值、木币、连续签到」（不影响任务 / 目标 / 文献等其它数据）。</div>
     <button class="btn ghost sm" data-action="reset-progress">🔄 清零经验 / 木币 / 签到（从今日算起）</button>`;
 }
+function settingsWidgetHtml(){
+  const on=widgetAvailable();
+  return `<div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:10px">
+    木案的<b>第二个窗口</b>：贴在桌面上，半透明、不挡软件。数据和本工作台<b>同源</b>（同一份 <code>data/muan.db.json</code>），AI 也走同一个本地代理，密钥不出本机。</div>
+  <div class="row" style="gap:8px;align-items:center;padding:9px 0;border-top:1px dashed var(--line)">
+    <div style="flex:1;min-width:160px"><div style="font-size:13px;font-weight:600">${on?'组件当前：开启':'组件当前：关闭'}</div>
+    <div class="muted" style="font-size:12px"><code>Ctrl+Alt+W</code> 随时开关</div></div>
+    <div style="display:flex;gap:6px">
+      <button class="btn ghost sm" data-action="widget-toggle" id="wgtBtn">读取中…</button>
+      <button class="btn ghost sm" data-action="widget-passthrough" id="wgtPass">穿透</button>
+    </div>
+  </div>
+  <div class="row" style="gap:8px;align-items:center;padding:9px 0;border-top:1px dashed var(--line)">
+    <div style="flex:1;min-width:160px"><div style="font-size:13px;font-weight:600">要显示哪些模块</div>
+    <div class="muted" style="font-size:12px">共 7 个（待办 / 课程 / 热点 / 灵感 / 文献 / AI / 小报日报），开启后在<b>组件上点 ⚙</b> 勾选</div></div>
+    <button class="btn ghost sm" data-action="widget-open-cfg">开启并去挑</button>
+  </div>
+  <div class="row" style="gap:8px;align-items:center;padding:9px 0;border-top:1px dashed var(--line)">
+    <div style="flex:1;min-width:160px"><div style="font-size:13px;font-weight:600">尺寸与位置</div>
+    <div class="muted" style="font-size:12px">直接拖窗口边缘和顶栏摆位置；宽度 / 贴边 / 密度 / 透明度在组件 ⚙ 里调。<b>摆好之后，下次打开就是这次的样子</b></div></div>
+  </div>
+  <div class="row" style="gap:8px;align-items:center;padding:9px 0;border-top:1px dashed var(--line)">
+    <div style="flex:1;min-width:160px"><div style="font-size:13px;font-weight:600">组件里能直接改</div>
+    <div class="muted" style="font-size:12px">待办与灵感可新增 / 修改 / 删除，热点可切平台；文献与课程点卡片底部链接回工作台改</div></div>
+  </div>
+  <div class="muted" style="font-size:11px;padding-top:9px;border-top:1px solid var(--line);margin-top:4px;line-height:1.7">
+    透明度可在组件上 <code>Ctrl</code>+滚轮 直接调；鼠标穿透见上方按钮。<br/>
+    不用了就在组件顶栏点「—」隐藏；彻底移除用项目根目录的「卸载桌面组件.ps1」。
+    ${on?'':'<br/><b>提示：</b>浏览器里没有桌面窗口，组件开关不可用 —— 请从「木案」桌面应用启动。'}
+  </div>`;
+}
 function settingsStoreHtml(){
   return `<div class="muted" style="font-size:12px;line-height:1.7;margin-bottom:8px">你的全部记录都存在<b>本机</b>。这里可以清理的是三类「不心疼」的内容：<b>可再生缓存、旧自动备份、无引用附件</b>——每项都先确认再执行，绝不动你的主数据。电脑内存（RAM）由系统自动管理，无需在这里处理；如果只是感觉应用变慢，通常与数据量或网络缓存有关，重启应用即可。</div>
     <div class="row" style="justify-content:flex-end;margin-bottom:2px"><button class="btn ghost sm" data-action="store-refresh" style="font-size:12px">🔄 重新统计</button></div>
@@ -7136,7 +7297,7 @@ function refreshSettingsModal(){
   const mb=document.getElementById('modalBox');
   const t=mb&&mb.querySelector('h2');
   if(!t)return;
-  const map={'个人资料':profileForm,'外观':settingsLookHtml,'背景':settingsBgHtml,'提醒':settingsNotifyHtml,'数据与同步':settingsDataHtml,'存储与清理':settingsStoreHtml};
+  const map={'个人资料':profileForm,'外观':settingsLookHtml,'背景':settingsBgHtml,'提醒':settingsNotifyHtml,'数据与同步':settingsDataHtml,'存储与清理':settingsStoreHtml,'桌面组件':settingsWidgetHtml};
   const key=Object.keys(map).find(k=>t.textContent.indexOf(k)===0);
   if(!key)return;
   const body=map[key]();
@@ -7301,6 +7462,7 @@ function handleAction(a,el){
     case 'so-notify': openModal('提醒',settingsNotifyHtml());break;
     case 'so-data': openModal('数据与同步',settingsDataHtml());break;
     case 'so-store': openModal('存储与清理',settingsStoreHtml());storeRefresh();break;
+    case 'so-widget': openModal('桌面组件',settingsWidgetHtml(),{wide:true});widgetSync();break;
     case 'edit-profile': openModal('个人资料',profileForm());break;
     case 'save-profile':{state.profile.nickname=$('#p_nick').value;state.profile.gender=$('#p_gen').value;state.profile.birthday=$('#p_bday').value;state.profile.motto=$('#p_motto').value;save();closeModal();renderProfileCard();renderView();toast('资料已更新');break;}
     case 'block-done':{const b=state.timeBlocks.find(x=>x.id===el.dataset.id);if(b){b.done=!b.done;if(b.done){addCoins(2,'任务完成');addXP(2);}save();renderView();}break;}
@@ -7320,6 +7482,34 @@ ${exist}`);break;}
     case 'news-delsrc':{const id=el.dataset.id;state.news.sources=state.news.sources.filter(s=>s.id!==id);save();renderView();toast('已删除来源');break;}
     case 'set-color': state.settings.color=el.dataset.c;applyTheme();save();renderView();break;
     case 'store-refresh': storeRefresh();break;
+    case 'widget-toggle-quick':{
+      if(!widgetAvailable()){toast('这个功能要在「木案」桌面应用里用（浏览器里没有桌面窗口）','warn');break;}
+      if(!wgtState||!wgtState.enabled){
+        // 第一次开：直接开，并提示可以去挑模块
+        window.muanAPI.toggleWidget()
+          .then(on=>{toast(on?'桌面组件已开启 · 在组件上点 ⚙ 可挑要显示的模块':'桌面组件已关闭','gold');widgetSync();})
+          .catch(err=>toast('操作失败：'+((err&&err.message)||err),'warn'));
+      } else {
+        // 已经开着：直接跳到设置面板，省得再点一次
+        openModal('桌面组件',settingsWidgetHtml(),{wide:true});
+        setTimeout(widgetSync,60);
+      }
+      break;
+    }
+    case 'widget-toggle':{
+      if(!widgetAvailable()){toast('这个功能要在「木案」桌面应用里用（浏览器里没有桌面窗口）','warn');break;}
+      window.muanAPI.toggleWidget()
+        .then(on=>{toast(on?'桌面组件已开启':'桌面组件已关闭','gold');widgetSync();})
+        .catch(err=>toast('操作失败：'+((err&&err.message)||err),'warn'));
+      break;
+    }
+    case 'widget-passthrough':{
+      if(!widgetAvailable()){toast('这个功能要在「木案」桌面应用里用','warn');break;}
+      window.muanAPI.setPassThrough(!(wgtState&&wgtState.passThrough))
+        .then(on=>{toast(on?'鼠标穿透已开：组件不再挡桌面点击':'鼠标穿透已关：可以在组件上点',on?'gold':'warn');widgetSync();})
+        .catch(err=>toast('操作失败：'+((err&&err.message)||err),'warn'));
+      break;
+    }
     case 'store-clean':{
       const what=el.dataset.what;
       if(what==='cache')askConfirm('清理缓存与日志','将删除 <b>期刊抓取缓存 + 运行日志</b>（合计 '+fmtBytes((storeSt?((storeSt.cacheBytes||0)+(storeSt.logBytes||0)):0))+'）。它们都会在下次使用时自动重建，<b>不影响任何记录</b>。',()=>storeCleanReq(['cache','logs']));
@@ -7734,6 +7924,7 @@ function applyTheme(){
   document.documentElement.dataset.bg=mode;
   document.body.classList.toggle('bgsoft', mode==='custom'&&!!bg.soft);
   try{ if(bg.img){document.body.style.setProperty('--bg-custom','url("'+bg.img.replace(/"/g,'%22')+'")');}else{document.body.style.removeProperty('--bg-custom');} }catch(e){}
+  themeChanged();   // 通知桌面组件跟着换肤（以前这个函数定义了却没人调）
 }
 
 /* ============ init ============ */
@@ -7746,6 +7937,7 @@ async function init(){
   if(typeof localStorage!=='undefined' && localStorage.getItem('muan.sideCollapsed')==='1'){const s=document.querySelector('.sidebar');if(s)s.classList.add('collapsed');}
   timer.left=focusDur()*60;timer.total=focusDur();
     renderAll();renderClock();checkAch();
+  widgetSync();   // 桌面组件入口按钮的初始状态
   // 云同步启动：有登录态就把云端较新数据拉回来；再开启定时轮询与回前台拉取
   cloudBooted=true;
   if(cloudSession){cloudDirty=false;const _cp=await cloudPull().catch(()=>null);if(_cp&&_cp.ok&&!_cp.same&&!_cp.empty)toast('已从云端恢复最新数据');}
@@ -7760,7 +7952,7 @@ async function init(){
     const fBtn=e.target.closest('[data-form]');
     if(fBtn){e.preventDefault();handleForm(fBtn);return;}
     const el=e.target.closest('[data-action]');
-    if(el){const a=el.dataset.action;if(a.startsWith('store-')||a.startsWith('bg-')||a.startsWith('ai-')||a.startsWith('so-')||a.startsWith('cloud-')||a==='install-app'||a==='nav'||a==='nav-more'||a==='toggle-theme'||a==='set-color'||a==='set-density'||a==='course-mode'||a==='news-tab'||a==='toggle-notify'||a==='toggle-sync'||a==='sync-now'||a==='reward-draw'||a==='speak-brief'||a==='checkin-btn'||a==='close-modal'||a==='edit'||a.startsWith('add-')||a.startsWith('del')||a.startsWith('block-')||a.startsWith('todo-')||a.startsWith('step-')||a.startsWith('research-')||a.startsWith('lit-')||a.startsWith('cmp-')||a.startsWith('res-ai')||a.startsWith('imp-')||a.startsWith('pdf-')||a.startsWith('jnl-')||a.startsWith('journal-')||a.startsWith('cn-')||a==='follow-journal'||a==='unfollow-journal'||a==='refresh-journals'||a==='save-as-paper'||a==='incubate-idea'||a.startsWith('course-')||a.startsWith('pay-')||a.startsWith('move')||a.startsWith('open-')||a.startsWith('reward-')||a.startsWith('save-')||a.startsWith('hw-')||a.startsWith('credit-')||a==='wk-add-row'||a==='clear-demo'||a==='export'||a==='import'||a.startsWith('import')||a==='timer'||a==='zotero-import'||a.startsWith('ach-')||a.startsWith('edit-')||a.startsWith('asset-')||a.startsWith('confirm-')||a==='test-notify'||a==='reset-progress'||a==='news-refresh'||a==='news-save'||a.startsWith('news')||a.startsWith('ms-')||a.startsWith('insp')||a.startsWith('rd')||a.startsWith('review-')||a.startsWith('done-')||a==='toggle-side'||a.startsWith('search')){handleAction(a,el);}}
+    if(el){const a=el.dataset.action;if(a.startsWith('store-')||a.startsWith('bg-')||a.startsWith('ai-')||a.startsWith('so-')||a.startsWith('cloud-')||a==='install-app'||a==='nav'||a==='nav-more'||a==='toggle-theme'||a==='set-color'||a==='set-density'||a==='course-mode'||a==='news-tab'||a==='toggle-notify'||a==='toggle-sync'||a==='sync-now'||a==='reward-draw'||a==='speak-brief'||a==='checkin-btn'||a==='close-modal'||a==='edit'||a.startsWith('add-')||a.startsWith('del')||a.startsWith('block-')||a.startsWith('todo-')||a.startsWith('step-')||a.startsWith('research-')||a.startsWith('lit-')||a.startsWith('cmp-')||a.startsWith('res-ai')||a.startsWith('imp-')||a.startsWith('pdf-')||a.startsWith('jnl-')||a.startsWith('journal-')||a.startsWith('cn-')||a==='follow-journal'||a==='unfollow-journal'||a==='refresh-journals'||a==='save-as-paper'||a==='incubate-idea'||a.startsWith('course-')||a.startsWith('pay-')||a.startsWith('move')||a.startsWith('open-')||a.startsWith('reward-')||a.startsWith('save-')||a.startsWith('hw-')||a.startsWith('credit-')||a==='wk-add-row'||a==='clear-demo'||a==='export'||a==='import'||a.startsWith('import')||a==='timer'||a==='zotero-import'||a.startsWith('ach-')||a.startsWith('edit-')||a.startsWith('asset-')||a.startsWith('confirm-')||a==='test-notify'||a==='reset-progress'||a==='news-refresh'||a==='news-save'||a.startsWith('news')||a.startsWith('ms-')||a.startsWith('widget-')||a.startsWith('insp')||a.startsWith('rd')||a.startsWith('review-')||a.startsWith('done-')||a==='toggle-side'||a.startsWith('search')){handleAction(a,el);}}
   });
   document.addEventListener('change',e=>{if(e.target.id==='import_file'){importFileRead(e.target);}
   if(e.target.dataset&&e.target.dataset.fkey){const f=e.target.dataset.fkey;const v=e.target.value;const J=state.research.journals;if(f==='cnjournal'||f==='cnyear'){J.cnMetaFilter=J.cnMetaFilter||{journal:'',year:''};J.cnMetaFilter[f]=v;save();renderView();return;}if(f==='recent'){J.filters=J.filters||{};J.filters[f]=v;save();renderView();return;}J.filters=J.filters||{};J.filters[f]=v;save();renderView();return;}if(e.target.id==='m_type')workoutDyn(e.target.value);if(e.target.id==='m_happy'){const r=50+(Math.max(1,Math.min(5,(+$('#m_happy').value)||3))-1)*25;const pr=$('#m_reward');if(pr)pr.textContent='+'+r+' 木币';}if(e.target.classList.contains('ctime')){const i=+e.target.dataset.i;if(state.courses.periods[i]!==undefined){state.courses.periods[i]=e.target.value;save();renderView();}}if(e.target.id==='set_sit'){state.settings.sitThreshold=Math.max(1,Math.min(240,(+$('#set_sit').value)||50));save();toast('已保存久坐阈值');}if(e.target.id==='set_lead'){state.settings.remindLead=Math.max(1,Math.min(120,(+$('#set_lead').value)||15));save();toast('已保存提前提醒');}if(e.target.id==='insp_img'||e.target.id==='insp_vid'){inspUpload(e.target);}if(e.target.id==='bg_file'){bgUpload(e.target);}

@@ -359,6 +359,48 @@ async function serveCustomHot(res, sources) {
   sendJSON(res, 200, { updated: Date.now(), categories: cats });
 }
 
+/* ===== Follow Builders（AI 圈动态）：本机代理抓取 GitHub 上的中央聚合源 =====
+ * 与 /api/hot 同源思路：浏览器侧不直接连 GitHub（CORS + 稳定性），由本服务代理。
+ * 三个源：feed-x.json（X/Twitter _builder 推文）、feed-podcasts.json（播客）、feed-blogs.json（官方博客）。
+ * 结果缓存 10 分钟；GET /api/follow-builders?refresh=1 强制绕过缓存。
+ * 只透传「标题 / 作者 / 原文链接 / 时间」，不抓正文。
+ */
+const FB_TTL = 10 * 60 * 1000;
+let fbCache = null, fbCacheAt = 0;
+const FB_URLS = {
+  x: 'https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-x.json',
+  podcasts: 'https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-podcasts.json',
+  blogs: 'https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-blogs.json'
+};
+async function fetchFBJSON(url) {
+  const r = await httpsGet(url, 9000);
+  if (!r.ok) return null;
+  try { return JSON.parse(r.body); } catch (e) { return null; }
+}
+async function serveFollowBuilders(res, force) {
+  if (!force && fbCache && Date.now() - fbCacheAt < FB_TTL) { sendJSON(res, 200, fbCache); return; }
+  try {
+    const [x, podcasts, blogs] = await Promise.all([
+      fetchFBJSON(FB_URLS.x),
+      fetchFBJSON(FB_URLS.podcasts),
+      fetchFBJSON(FB_URLS.blogs)
+    ]);
+    const data = {
+      ok: true,
+      updated: Date.now(),
+      generatedAt: (x && x.generatedAt) || (podcasts && podcasts.generatedAt) || (blogs && blogs.generatedAt) || null,
+      podcasts: (podcasts && podcasts.podcasts) || [],
+      x: (x && x.x) || [],
+      blogs: (blogs && blogs.blogs) || [],
+      error: (!x && !podcasts && !blogs) ? '所有源都抓不到（网络或 GitHub 不可达）' : ''
+    };
+    fbCache = data; fbCacheAt = Date.now();
+    sendJSON(res, 200, data);
+  } catch (e) {
+    sendJSON(res, 200, { ok: false, error: String(e && e.message || e), podcasts: [], x: [], blogs: [] });
+  }
+}
+
 /* ===== 期刊雷达：多数据源解析（OpenAlex 主 + Crossref 备，均免费无密钥） ===== */
 const JOURNAL_CACHE = path.join(DATA_DIR, 'journals.cache.json');
 function readJournalCache() {
@@ -541,6 +583,29 @@ async function handleRequest(req, res) {
       return;
     }
     if (p === '/api/health') { sendJSON(res, 200, { ok: true }); return; }
+    /* ===== 桌面组件专用：只读精简视图 =====
+     * 组件常驻在桌面，每 15 秒拉一次。若走 /api/state 会把整份数据库传一遍
+     * （含 media 引用、全部文献六维文本等），既慢又没必要。
+     * 这里只挑组件真正要用的字段，体积小一个数量级。
+     * 注意：**只读**。组件要写数据时走 /api/state 整份覆盖（与主工作台同一条路径）。
+     */
+    if (p === '/api/widget/state' && req.method === 'GET') {
+      const db = readDB() || {};
+      const c = db.courses || {};
+      const s = db.settings || {};
+      sendJSON(res, 200, {
+        settings: { dark: !!s.dark, color: s.color || 'green' },
+        todos: (db.todos || []).map(t => ({ id: t.id, title: t.title, cat: t.cat, due: t.due, done: !!t.done, doneAt: t.doneAt || '' })),
+        courses: { periods: c.periods || [], grid: c.grid || {}, semesterStart: c.semesterStart || '' },
+        inspiration: { items: (db.inspiration && db.inspiration.items || []).slice(0, 40).map(x => ({ id: x.id, text: x.text, loc: x.loc, createdAt: x.createdAt })) },
+        papers: (db.research && db.research.papers || []).map(x => ({ id: x.id, title: x.title, year: x.year, status: x.status || '', createdAt: x.createdAt || '' })),
+        timeBlocks: db.timeBlocks || [],
+        reviews: { daily: db.reviews && db.reviews.daily || [] },
+        log: (db.log || []).slice(-300),
+        profile: { xp: (db.profile || {}).xp || 0, streak: (db.profile || {}).streak || 0 }
+      });
+      return;
+    }
     if (p === '/api/store' && req.method === 'GET') { sendJSON(res, 200, { ok: true, ...storeStats(), paths: { root: ROOT, data: DATA_DIR, db: DB_FILE, backups: BACKUP_DIR, media: MEDIA_DIR, cache: JOURNAL_CACHE, log: path.join(ROOT, 'muan.log') } }); return; }
     if (p === '/api/store' && req.method === 'POST') {
       let obj; try { obj = JSON.parse(await readBody(req)); } catch (e) { sendJSON(res, 400, { ok: false, error: 'bad json' }); return; }
@@ -557,6 +622,8 @@ async function handleRequest(req, res) {
       return;
     }
     if (p === '/api/hot' && req.method === 'GET') { await serveHot(res, u.searchParams.get('refresh') === '1'); return; }
+    /* Follow Builders：本机代理 GitHub 聚合源（播客 / X 推文 / 官方博客），供木案「日报」页签合并展示 */
+    if (p === '/api/follow-builders' && req.method === 'GET') { await serveFollowBuilders(res, u.searchParams.get('refresh') === '1'); return; }
     /* 期刊雷达：代理 OpenAlex（免费无密钥，无需 API Key） */
     if (p === '/api/journals') {
       const u2 = new URL(req.url, 'http://localhost');
